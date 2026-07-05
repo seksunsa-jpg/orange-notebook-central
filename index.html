@@ -274,14 +274,22 @@ const STK = 'osnbc:v1:';            // storage key prefix
 const DEFAULT_W = {att:10, act:30, mid:30, fin:30};
 const SEM_START = '2026-06-22';    // จันทร์ สัปดาห์ที่ 1 (22 มิ.ย. 2569)
 const TOTAL_WEEKS = 16;
-const MAX_PER_SESSION = 2;         // คะแนนเต็มต่อสัปดาห์
-// เกณฑ์เช็คชื่อ: / มา=2, ส สาย=1, ล ลา=1, ข ขาด=0, ม แต่งกายไม่เรียบร้อย=1
+/* ===== เกณฑ์คะแนนการมาเรียนแบบยืดหยุ่น =====
+   ค่าเริ่มต้น: มา=2 สาย=1 ลา=1 แต่งกายไม่เรียบร้อย=1 ขาด=0 (เต็ม/ครั้ง = ค่าสูงสุดของทุกสถานะ)
+   อาจารย์แต่ละท่านปรับได้เองที่เมนู จัดการวิชา → ตั้งค่าคะแนนการมาเรียน (เก็บแยกรายผู้ใช้) */
+const ATT_DEFAULT = {present:2, late:1, leave:1, dress:1, absent:0};
+const ATT_KEY = 'osnbc:attcfg';
+let ATT_CFG = {...ATT_DEFAULT};
+try{ const s=localStorage.getItem(ATT_KEY); if(s){ ATT_CFG={...ATT_DEFAULT, ...JSON.parse(s)}; } }catch(e){}
+function saveAttCfg(){ try{ localStorage.setItem(ATT_KEY, JSON.stringify(ATT_CFG)); }catch(e){} }
+function stScore(k){ const v=+ATT_CFG[k]; return isFinite(v)&&v>=0 ? v : (ATT_DEFAULT[k]??0); }
+function maxPerSession(){ return Math.max(...Object.keys(ATT_DEFAULT).map(stScore), 0) || 1; }
 const STATUS = {
-  present:{th:'มาเรียน', sym:'/', score:2, c:'present'},
-  late:   {th:'มาสาย',  sym:'ส', score:1, c:'late'},
-  leave:  {th:'ลา',     sym:'ล', score:1, c:'leave'},
-  dress:  {th:'แต่งกายไม่เรียบร้อย', sym:'ม', score:1, c:'dress'},
-  absent: {th:'ขาดเรียน', sym:'ข', score:0, c:'absent'},
+  present:{th:'มาเรียน', sym:'/', c:'present'},
+  late:   {th:'มาสาย',  sym:'ส', c:'late'},
+  leave:  {th:'ลา',     sym:'ล', c:'leave'},
+  dress:  {th:'แต่งกายไม่เรียบร้อย', sym:'ม', c:'dress'},
+  absent: {th:'ขาดเรียน', sym:'ข', c:'absent'},
 };
 const DAY_NUM = {'อาทิตย์':0,'จันทร์':1,'อังคาร':2,'พุธ':3,'พฤหัสบดี':4,'ศุกร์':5,'เสาร์':6};
 const SYM2ST = {}; Object.entries(STATUS).forEach(([k,v])=>{SYM2ST[v.sym]=k;});
@@ -379,12 +387,12 @@ function applyProfileFooter(){
 /* ---- storage helpers (graceful if unavailable) ---- */
 async function loadCourse(key){
   if(CUR[key]) return CUR[key];
-  let data = {attendance:{}, activities:[], actScores:{}, exams:{}, examMax:{mid:30,fin:30}, weights:{...DEFAULT_W}, attBase:TOTAL_WEEKS*MAX_PER_SESSION,
+  let data = {attendance:{}, activities:[], actScores:{}, exams:{}, examMax:{mid:30,fin:30}, weights:{...DEFAULT_W}, attBase:TOTAL_WEEKS*maxPerSession(),
     interim:70, final:30, attMax:10};
   try{
     const r = await Store.get(STK+key);
     if(r && r.value) data = {...data, ...JSON.parse(r.value)};
-    if(!data.attBase) data.attBase = TOTAL_WEEKS*MAX_PER_SESSION;
+    if(!data.attBase) data.attBase = TOTAL_WEEKS*maxPerSession();
     // เติมค่าเริ่มต้นสัดส่วนใหม่ให้ข้อมูลเก่า (ระหว่างภาค:ปลายภาค)
     if(data.interim==null) data.interim = 70;
     if(data.final==null)   data.final   = 30;
@@ -409,9 +417,9 @@ function attScore(d, sid, weight){
   let earned=0, counts={present:0,late:0,leave:0,dress:0,absent:0};
   dates.forEach(dt=>{
     const st = d.attendance[dt][sid] || 'absent';
-    earned += (STATUS[st]?.score ?? 0); counts[st]=(counts[st]||0)+1;
+    earned += stScore(st); counts[st]=(counts[st]||0)+1;
   });
-  const maxPoints = dates.length*MAX_PER_SESSION;
+  const maxPoints = dates.length*maxPerSession();
   const pct = maxPoints? earned/maxPoints : 0;
   return {pct, score:+(pct*weight).toFixed(2), points:earned, maxPoints,
           present:counts.present, total:dates.length, counts};
@@ -493,7 +501,7 @@ function parseMatrix(c,m){
     else if(h.indexOf('กลางภาค')===0){ midCol=idx; const p=h.lastIndexOf('|'); if(p>=0)midMax=+h.slice(p+1)||0; }
     else if(h.indexOf('ปลายภาค')===0){ finCol=idx; const p=h.lastIndexOf('|'); if(p>=0)finMax=+h.slice(p+1)||0; }
   });
-  const base=CUR[c.key]||{attendance:{},activities:[],actScores:{},exams:{},examMax:{mid:30,fin:30},weights:{...DEFAULT_W},attBase:TOTAL_WEEKS*MAX_PER_SESSION};
+  const base=CUR[c.key]||{attendance:{},activities:[],actScores:{},exams:{},examMax:{mid:30,fin:30},weights:{...DEFAULT_W},attBase:TOTAL_WEEKS*maxPerSession()};
   const d={...base, attendance:{}, actScores:{}, exams:{}};
   d.activities=actCols.map((a,i)=>({id:'a'+i+'_'+(Date.now()%100000),name:a.name,max:a.max}));
   if(midMax!=null)d.examMax.mid=midMax; if(finMax!=null)d.examMax.fin=finMax;
@@ -700,7 +708,7 @@ async function pageAttend(){
   // scoring criteria legend
   h+=`<div class="legend" style="margin:0 0 12px;gap:16px">
     ${Object.values(STATUS).map(s=>`<span><b style="font-family:'Mitr';color:var(--ink)">${s.sym}</b> ${s.th} <span style="color:var(--orange-d);font-weight:600">${s.score} คะแนน</span></span>`).join('')}
-    <span style="color:var(--ink2)">· เต็มสัปดาห์ละ ${MAX_PER_SESSION} คะแนน</span></div></div>`;
+    <span style="color:var(--ink2)">· เกณฑ์: ${Object.keys(STATUS).map(k=>STATUS[k].sym+'='+stScore(k)).join(' ')} · เต็ม/ครั้ง ${maxPerSession()} คะแนน <a href="#" onclick="go('manage');return false" style="color:var(--orange)">ปรับเกณฑ์</a></span></div></div>`;
 
   const rec=d.attendance[attDate]||{};
   const cnt={present:0,late:0,leave:0,dress:0,absent:0};
@@ -872,6 +880,19 @@ async function pageManage(){
           </div>
         </div>
       </div>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <div style="width:100%">
+        <label class="fld">ตั้งค่าคะแนนการมาเรียน <span style="font-weight:400;color:var(--ink2)">(กำหนดคะแนนของแต่ละสถานะได้เอง มีผลกับทุกวิชาของท่าน คะแนนดิบคำนวณใหม่ให้อัตโนมัติ)</span></label>
+        <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;margin-top:6px">
+          ${Object.keys(STATUS).map(k=>`
+            <div><label class="fld" style="font-size:12.5px">${STATUS[k].sym} ${STATUS[k].th}</label>
+            <input class="inp" style="width:92px" type="number" min="0" step="0.5" id="att_${k}" value="${stScore(k)}"></div>`).join('')}
+          <button class="btn btn-pri btn-sm" id="attCfgSave" style="margin-bottom:2px">💾 บันทึกเกณฑ์</button>
+          <button class="btn btn-gh btn-sm" id="attCfgReset" style="margin-bottom:2px">คืนค่าเริ่มต้น (2/1/1/1/0)</button>
+        </div>
+        <div style="font-size:12px;color:var(--ink2);margin-top:6px">คะแนนเต็มต่อครั้ง = ค่าสูงสุดของทุกสถานะ (ปัจจุบัน ${maxPerSession()} คะแนน) · ฐานคะแนนดิบสำหรับตัดเกรดปรับได้ที่หน้า ตัดเกรด (แนะนำ = 16 สัปดาห์ × เต็ม/ครั้ง)</div>
+      </div>
     </div></div>`;
 
   // ----- รายการวิชา -----
@@ -964,6 +985,18 @@ async function pageManage(){
   const pld=$('#pLogoDel'); if(pld) pld.onclick=async()=>{
     if(!confirm('ลบโลโก้สาขาออกจากระบบ?')) return;
     PROFILE.logoProg=''; await saveProfile(); toast('ลบโลโก้แล้ว'); go('manage');
+  };
+
+  // เกณฑ์คะแนนการมาเรียน (ยืดหยุ่นรายผู้ใช้)
+  $('#attCfgSave').onclick=()=>{
+    const next={};
+    for(const k of Object.keys(STATUS)){ const v=parseFloat($('#att_'+k).value); next[k]=(isFinite(v)&&v>=0)?v:ATT_DEFAULT[k]; }
+    if(Math.max(...Object.values(next))<=0){ toast('อย่างน้อยหนึ่งสถานะต้องมีคะแนนมากกว่า 0'); return; }
+    ATT_CFG=next; saveAttCfg();
+    toast('บันทึกเกณฑ์คะแนนมาเรียนแล้ว (เต็ม/ครั้ง '+maxPerSession()+' คะแนน)'); go('manage');
+  };
+  $('#attCfgReset').onclick=()=>{
+    ATT_CFG={...ATT_DEFAULT}; saveAttCfg(); toast('คืนค่าเกณฑ์เริ่มต้นแล้ว'); go('manage');
   };
 
   // live preview count
@@ -1127,7 +1160,7 @@ function exportCSV(c,rows,d){
 
 /* ---------- DATA / BACKUP (สำรองข้อมูล) ---------- */
 async function exportAll(){
-  const dump={app:'orange-notebook', ver:2, date:new Date().toISOString(), profile:PROFILE, courses:COURSES, data:{}};
+  const dump={app:'orange-notebook', ver:2, date:new Date().toISOString(), profile:PROFILE, attCfg:ATT_CFG, courses:COURSES, data:{}};
   for(const c of COURSES){ dump.data[c.key]=await loadCourse(c.key); }
   const blob=new Blob([JSON.stringify(dump)],{type:'application/json'});
   const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
@@ -1140,6 +1173,7 @@ async function importAll(file){
     if(!obj.data && !obj.courses) throw new Error('ไฟล์ไม่ถูกต้อง');
     // profile
     if(obj.profile){ PROFILE={...PROFILE, ...obj.profile}; await saveProfile(); applyProfileFooter(); }
+    if(obj.attCfg){ ATT_CFG={...ATT_DEFAULT, ...obj.attCfg}; saveAttCfg(); }
     // course list (recreate วิชาทั้งหมดจากไฟล์สำรอง)
     if(Array.isArray(obj.courses) && obj.courses.length){ COURSES=obj.courses; await saveCourseList(); }
     // per-course attendance/scores
