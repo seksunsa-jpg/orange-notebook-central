@@ -1191,23 +1191,54 @@ async function exportAll(){
   a.download=`สมุดสีส้ม_สำรองข้อมูล_${todayISO()}.json`; a.click();
   toast('สำรองข้อมูลทั้งหมดเป็นไฟล์แล้ว');
 }
-async function importAll(file){
+async function importAll(file, mode){
+  // mode: 'merge' = รวมกับของเดิม (ไม่ทับ) · 'replace' = แทนที่ทั้งหมด
   try{
     const txt=await file.text(); const obj=JSON.parse(txt);
     if(!obj.data && !obj.courses) throw new Error('ไฟล์ไม่ถูกต้อง');
-    // profile
-    if(obj.profile){ PROFILE={...PROFILE, ...obj.profile}; await saveProfile(); applyProfileFooter(); }
-    if(obj.attCfg){ ATT_CFG={...ATT_DEFAULT, ...obj.attCfg}; saveAttCfg(); }
-    // course list (recreate วิชาทั้งหมดจากไฟล์สำรอง)
-    if(Array.isArray(obj.courses) && obj.courses.length){ COURSES=obj.courses; await saveCourseList(); }
-    // per-course attendance/scores
-    let n=0;
-    if(obj.data) for(const k of Object.keys(obj.data)){
-      CUR[k]=obj.data[k]; await saveCourse(k); n++;
+    const incomingCourses = Array.isArray(obj.courses)? obj.courses : [];
+
+    if(mode==='replace'){
+      // ----- โหมดแทนที่ทั้งหมด (เหมือนกู้คืนเครื่องใหม่) -----
+      if(obj.profile){ PROFILE={...PROFILE, ...obj.profile}; await saveProfile(); applyProfileFooter(); }
+      if(obj.attCfg){ ATT_CFG={...ATT_DEFAULT, ...obj.attCfg}; saveAttCfg(); }
+      if(incomingCourses.length){ COURSES=incomingCourses; await saveCourseList(); }
+      if(obj.data) for(const k of Object.keys(obj.data)){ CUR[k]=obj.data[k]; await saveCourse(k); }
+      if(!activeCourse && COURSES.length) activeCourse=COURSES[0].key;
+      toast('แทนที่ข้อมูลทั้งหมดแล้ว ('+COURSES.length+' วิชา)'); go('data'); return;
     }
+
+    // ----- โหมดรวมข้อมูล (ไม่ทับของเดิม) -----
+    // โปรไฟล์/เกณฑ์: เติมเฉพาะช่องที่ยังว่างอยู่ ไม่ทับค่าที่ตั้งไว้แล้ว
+    if(obj.profile){
+      const p={...obj.profile, ...Object.fromEntries(Object.entries(PROFILE).filter(([,v])=>v!=='' && v!=null))};
+      PROFILE={...PROFILE, ...p}; await saveProfile(); applyProfileFooter();
+    }
+    if(obj.attCfg && !localStorage.getItem(ATT_KEY)){ ATT_CFG={...ATT_DEFAULT, ...obj.attCfg}; saveAttCfg(); }
+
+    const existKeys=new Set(COURSES.map(c=>c.key));
+    const existSig =new Set(COURSES.map(c=>(c.code||'')+'|'+(c.section||'')));
+    let added=0, skipped=0;
+    for(const c of incomingCourses){
+      let key=c.key;
+      const sig=(c.code||'')+'|'+(c.section||'');
+      // ข้ามถ้าวิชาซ้ำ (รหัส+หมู่เรียนตรงกัน) — กันข้อมูลเดิมถูกกวน
+      if(existSig.has(sig)){ skipped++; continue; }
+      // ถ้า key ชนกับของเดิม (แต่คนละวิชา) สร้าง key ใหม่ให้ไม่ทับ
+      if(existKeys.has(key)){
+        const nk='c'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+        if(obj.data && obj.data[c.key]!==undefined){ obj.data[nk]=obj.data[c.key]; }
+        key=nk;
+      }
+      const nc={...c, key}; COURSES.push(nc); existKeys.add(key); existSig.add(sig);
+      if(obj.data && obj.data[key]!==undefined){ CUR[key]=obj.data[key]; await saveCourse(key); }
+      added++;
+    }
+    await saveCourseList();
     if(!activeCourse && COURSES.length) activeCourse=COURSES[0].key;
-    toast('กู้คืนข้อมูลแล้ว ('+COURSES.length+' วิชา)'); go('data');
-  }catch(e){ toast('กู้คืนไม่สำเร็จ: '+e.message); }
+    toast('รวมข้อมูลแล้ว: เพิ่ม '+added+' วิชา'+(skipped?(' · ข้ามวิชาซ้ำ '+skipped):''));
+    go('data');
+  }catch(e){ toast('นำเข้าไม่สำเร็จ: '+e.message); }
 }
 async function pageData(){
   // ensure mode is known
@@ -1228,8 +1259,13 @@ async function pageData(){
       เมื่อใช้บนมือถือ ข้อมูลการเช็คชื่อและคะแนนจะถูกเก็บไว้<strong>ในเครื่องนั้น</strong> ควรกด "สำรองข้อมูล" เป็นไฟล์เก็บไว้เป็นระยะ (เช่น ส่งเข้า LINE/อีเมลตัวเอง หรือเก็บใน Google Drive) เพื่อกันข้อมูลหายหากล้างเบราว์เซอร์หรือเปลี่ยนเครื่อง</p>
     <div class="row">
       <button class="btn btn-pri" id="btnExport">⬇️ สำรองข้อมูลทั้งหมด (.json)</button>
-      <label class="btn btn-gh" style="cursor:pointer">⬆️ กู้คืนจากไฟล์<input type="file" id="fileImport" accept=".json,application/json" style="display:none"></label>
+      <label class="btn btn-gh" style="cursor:pointer">➕ นำเข้าแบบรวมข้อมูล<input type="file" id="fileMerge" accept=".json,application/json" style="display:none"></label>
+      <label class="btn btn-gh" style="cursor:pointer">♻️ กู้คืน (แทนที่ทั้งหมด)<input type="file" id="fileReplace" accept=".json,application/json" style="display:none"></label>
     </div>
+    <p style="color:var(--ink2);font-size:13px;line-height:1.6;margin:12px 0 0">
+      <strong>➕ นำเข้าแบบรวมข้อมูล</strong> — เพิ่มวิชาจากไฟล์เข้ากับที่มีอยู่ โดย<strong>ไม่ทับข้อมูลเดิม</strong> วิชาที่รหัสและหมู่เรียนซ้ำจะถูกข้ามอัตโนมัติ (เหมาะกับการย้ายข้อมูลจากเวอร์ชันสาขามารวมที่นี่)<br>
+      <strong>♻️ กู้คืน (แทนที่ทั้งหมด)</strong> — ล้างข้อมูลปัจจุบันแล้วแทนที่ด้วยไฟล์สำรอง (เหมาะกับการย้ายมาเครื่องใหม่ที่ยังว่าง)
+    </p>
     <div class="legend" style="margin-top:14px"><span>เช็คชื่อสะสม ${totalSessions} ครั้ง</span><span>รายการคะแนน ${totalScores} รายการ</span></div>
   </div>`;
 
@@ -1275,7 +1311,8 @@ async function pageData(){
     </ol></div>`;
   $('#view').innerHTML=h;
   $('#btnExport').onclick=exportAll;
-  $('#fileImport').onchange=e=>{ if(e.target.files[0]) importAll(e.target.files[0]); };
+  $('#fileMerge').onchange=e=>{ const f=e.target.files[0]; if(f){ if(confirm('นำเข้าแบบรวมข้อมูล: เพิ่มวิชาจากไฟล์เข้ากับที่มีอยู่ โดยไม่ทับข้อมูลเดิม (วิชาซ้ำจะถูกข้าม) ดำเนินการต่อหรือไม่?')) importAll(f,'merge'); e.target.value=''; } };
+  $('#fileReplace').onchange=e=>{ const f=e.target.files[0]; if(f){ if(confirm('กู้คืนแบบแทนที่ทั้งหมด: ข้อมูลวิชาปัจจุบันทั้งหมดจะถูกลบและแทนที่ด้วยไฟล์สำรอง ยืนยันหรือไม่?')) importAll(f,'replace'); e.target.value=''; } };
   // Google Sheets handlers
   const gs=document.getElementById('gscode'); if(gs && $('#gsPre')) $('#gsPre').textContent=gs.textContent.trim();
   $('#shSave').onclick=async()=>{ await saveSheetUrl($('#shUrl').value); toast('บันทึกลิงก์แล้ว'); go('data'); };
